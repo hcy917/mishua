@@ -51,7 +51,15 @@ object FeedJsonParser {
 
         val status = root.optInt("status", 0)
         if (status != 0) {
-            throw FeedException("抖音搜索失败（状态码 $status）")
+            val message = when (status) {
+                2483 -> "搜索需要登录，请先登录抖音账号"
+                else -> root.optString("error").takeIf { it.isNotBlank() }
+                    ?: "抖音搜索失败（状态码 $status）"
+            }
+            throw FeedException(message)
+        }
+        if (root.optBoolean("verifyRequired", false)) {
+            throw FeedException("抖音搜索要求完成验证，请稍后重试")
         }
 
         val array = root.optJSONArray("videos") ?: JSONArray()
@@ -134,6 +142,29 @@ object FeedJsonParser {
         )
     }
 
+    private fun parseComment(item: JSONObject, allowPreview: Boolean): FeedComment? {
+        val cid = item.optString("cid").takeIf { it.isNotBlank() } ?: return null
+        val preview = if (allowPreview) {
+            item.optJSONObject("replyPreview")?.let { parseComment(it, allowPreview = false) }
+        } else {
+            null
+        }
+        return FeedComment(
+            cid = cid,
+            text = item.optString("text"),
+            createTimeSeconds = item.optLong("createTime", 0L),
+            diggCount = item.optLong("diggCount", 0L),
+            replyCount = item.optLong("replyCount", 0L),
+            isLiked = item.optBoolean("isLiked", false),
+            authorNickname = item.optString("author"),
+            authorAvatarUrl = item.optString("avatarUrl")
+                .takeIf { it.startsWith("https://") }.orEmpty(),
+            authorSecUid = item.optString("authorSecUid"),
+            authorUid = item.optString("authorUid"),
+            replyPreview = preview,
+        )
+    }
+
     fun parseComments(payload: String): CommentPage {
         val root = try {
             JSONObject(payload)
@@ -153,20 +184,7 @@ object FeedJsonParser {
         val comments = ArrayList<FeedComment>(array.length())
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
-            val cid = item.optString("cid").takeIf { it.isNotBlank() } ?: continue
-            comments += FeedComment(
-                cid = cid,
-                text = item.optString("text"),
-                createTimeSeconds = item.optLong("createTime", 0L),
-                diggCount = item.optLong("diggCount", 0L),
-                replyCount = item.optLong("replyCount", 0L),
-                isLiked = item.optBoolean("isLiked", false),
-                authorNickname = item.optString("author"),
-                authorAvatarUrl = item.optString("avatarUrl")
-                    .takeIf { it.startsWith("https://") }.orEmpty(),
-                authorSecUid = item.optString("authorSecUid"),
-                authorUid = item.optString("authorUid"),
-            )
+            parseComment(item, allowPreview = true)?.let { comments += it }
         }
 
         return CommentPage(

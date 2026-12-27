@@ -104,12 +104,15 @@ internal fun CommentSheet(
                 count = 20,
             )
             val latest = replyStateOf(comment.cid)
-            val merged = if (loadMore) {
-                val existing = latest.replies.mapTo(HashSet()) { it.cid }
-                latest.replies + page.comments.filter { existing.add(it.cid) }
+            val merged = ArrayList<FeedComment>()
+            val seen = HashSet<String>()
+            if (loadMore) {
+                latest.replies.forEach { if (seen.add(it.cid)) merged += it }
             } else {
-                page.comments
+                comment.replyPreview?.let { if (seen.add(it.cid)) merged += it }
+                current.replies.forEach { if (seen.add(it.cid)) merged += it }
             }
+            page.comments.forEach { if (seen.add(it.cid)) merged += it }
             replyStates[comment.cid] = latest.copy(
                 replies = merged,
                 cursor = page.cursor,
@@ -144,8 +147,34 @@ internal fun CommentSheet(
             replyStates[comment.cid] = current.copy(expanded = false)
             return
         }
-        replyStates[comment.cid] = current.copy(expanded = true)
-        if (!current.loaded && !current.isLoading) {
+        val preview = comment.replyPreview
+        val repliesWithPreview = if (preview != null && current.replies.isEmpty()) {
+            listOf(preview)
+        } else {
+            current.replies
+        }
+        val canUsePreviewOnly = preview != null &&
+            comment.replyCount <= 1 &&
+            !current.loaded &&
+            !current.isLoading &&
+            !current.isLoadingMore
+        if (canUsePreviewOnly) {
+            replyStates[comment.cid] = current.copy(
+                expanded = true,
+                replies = repliesWithPreview,
+                loaded = true,
+                hasMore = false,
+                isLoading = false,
+                isLoadingMore = false,
+                errorMessage = null,
+            )
+            return
+        }
+        replyStates[comment.cid] = current.copy(
+            expanded = true,
+            replies = repliesWithPreview,
+        )
+        if (!current.loaded && !current.isLoading && !current.isLoadingMore) {
             scope.launch { loadReplies(comment, loadMore = false) }
         }
     }
@@ -305,7 +334,7 @@ internal fun CommentSheet(
                                         scope.launch {
                                             loadReplies(
                                                 comment = comment,
-                                                loadMore = replyState.replies.isNotEmpty(),
+                                                loadMore = replyState.loaded,
                                             )
                                         }
                                     },
@@ -548,7 +577,7 @@ private fun CommentThread(
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             )
                         }
-                    } else if (replyState.isLoadingMore) {
+                    } else if (replyState.isLoading || replyState.isLoadingMore) {
                         Row(
                             modifier = Modifier.padding(start = 62.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -563,7 +592,11 @@ private fun CommentThread(
                                 ),
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("加载更多回复中…", color = AppMuted, fontSize = 12.sp)
+                            Text(
+                                text = if (replyState.isLoading) "正在加载回复…" else "加载更多回复中…",
+                                color = AppMuted,
+                                fontSize = 12.sp,
+                            )
                         }
                     } else if (replyState.hasMore) {
                         Text(

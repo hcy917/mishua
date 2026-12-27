@@ -41,6 +41,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.tedangi.douyinmiuix.data.AuthorProfile
 import com.tedangi.douyinmiuix.data.DOUYIN_DESKTOP_USER_AGENT
 import com.tedangi.douyinmiuix.data.hasDouyinLoginCookie
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -52,6 +53,22 @@ import kotlin.coroutines.resume
 
 private const val LOGIN_TAG = "LoginScreen"
 private const val LOGIN_URL = "https://www.douyin.com/"
+private val LOGIN_COOKIE_NAMES = setOf("sessionid", "sessionid_ss", "sid_tt")
+
+/**
+ * Only the actual login cookies identify a new login attempt. Douyin rotates
+ * other cookies (for example ttwid) while a session is being established; those
+ * changes must not reset the verification retry counter.
+ */
+private fun loginCookieIdentity(cookie: String): String {
+    return cookie.split(';')
+        .map { it.trim() }
+        .filter { part ->
+            part.substringBefore('=', "").trim() in LOGIN_COOKIE_NAMES
+        }
+        .sorted()
+        .joinToString(";")
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -92,33 +109,53 @@ internal fun LoginScreen(
 
     LaunchedEffect(webReady) {
         if (!webReady) return@LaunchedEffect
-        var lastAttemptCookie: String? = null
-        var attemptsForCookie = 0
+        var lastAttemptIdentity: String? = null
+        var attemptsForIdentity = 0
         while (isActive) {
             delay(1_200)
             if (verifying) continue
             val cookie = cookieManager.getCookie(LOGIN_URL).orEmpty()
             if (!hasDouyinLoginCookie(cookie)) {
-                lastAttemptCookie = null
-                attemptsForCookie = 0
+                lastAttemptIdentity = null
+                attemptsForIdentity = 0
                 continue
             }
-            if (cookie != lastAttemptCookie) {
-                lastAttemptCookie = cookie
-                attemptsForCookie = 0
+            val identity = loginCookieIdentity(cookie)
+            if (identity != lastAttemptIdentity) {
+                lastAttemptIdentity = identity
+                attemptsForIdentity = 0
             }
-            if (attemptsForCookie >= 3) continue
+            if (attemptsForIdentity >= 3) continue
 
             verifying = true
             statusMessage = "正在确认登录状态…"
-            val profile = runCatching { currentOnVerify(cookie) }.getOrNull()
+            var profile: AuthorProfile? = null
+            var verifyError: Exception? = null
+            try {
+                profile = currentOnVerify(cookie)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                verifyError = error
+            }
             verifying = false
             if (profile != null) {
-                currentOnSuccess(cookie, profile)
+                // The hidden signer may have refreshed cookies while validating;
+                // save the latest jar rather than the snapshot that triggered this.
+                val latestCookie = cookieManager.getCookie(LOGIN_URL).orEmpty().ifBlank { cookie }
+                currentOnSuccess(latestCookie, profile)
                 return@LaunchedEffect
             }
-            attemptsForCookie++
-            statusMessage = if (attemptsForCookie >= 3) {
+            if (verifyError != null) {
+                Log.w(
+                    LOGIN_TAG,
+                    "login verify failed: ${verifyError.message ?: verifyError.javaClass.simpleName}",
+                )
+            } else {
+                Log.w(LOGIN_TAG, "login verify returned no profile")
+            }
+            attemptsForIdentity++
+            statusMessage = if (attemptsForIdentity >= 3) {
                 "登录状态校验未通过，请取消后重试。"
             } else {
                 "正在等待登录完成，请继续在页面中验证。"

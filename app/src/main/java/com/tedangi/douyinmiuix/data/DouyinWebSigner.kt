@@ -32,6 +32,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.net.URLEncoder
@@ -198,6 +199,30 @@ class DouyinWebSigner(private val activity: Activity) {
         }
     }
 
+    /**
+     * Adopts the cookies already present in the shared WebView cookie jar, for example
+     * immediately after a user has logged in from the visible login WebView. Clearing
+     * or re-injecting cookies here would also affect that visible WebView and can
+     * interrupt the tail end of Douyin's login flow, so this path only reloads the
+     * hidden signing page.
+     */
+    suspend fun adoptCurrentSession(): Unit {
+        opsMutex.withLock {
+            withContext(Dispatchers.Main.immediate) {
+                if (destroyed) throw FeedException("抖音会话已关闭")
+                val view = webView ?: throw FeedException("抖音会话不可用")
+                pageReady = false
+                pageError = null
+                warmedUp = false
+                cancelScheduledReload()
+                pending.values.forEach { it.completeExceptionally(FeedException("会话已刷新")) }
+                pending.clear()
+                view.loadUrl(DOUYIN_HOME_URL)
+                awaitPageReadyOnMain()
+            }
+        }
+    }
+
     private suspend fun switchSessionOnMain(cookieHeader: String?) {
         if (destroyed) throw FeedException("抖音会话已关闭")
         val view = webView ?: throw FeedException("抖音会话不可用")
@@ -214,10 +239,15 @@ class DouyinWebSigner(private val activity: Activity) {
         )
 
         val cookieManager = CookieManager.getInstance()
-        suspendCancellableCoroutine<Unit> { continuation ->
-            cookieManager.removeAllCookies {
-                if (continuation.isActive) continuation.resume(Unit)
+        val cleared = withTimeoutOrNull(COOKIE_CLEAR_TIMEOUT_MS) {
+            suspendCancellableCoroutine<Unit> { continuation ->
+                cookieManager.removeAllCookies {
+                    if (continuation.isActive) continuation.resume(Unit)
+                }
             }
+        }
+        if (cleared == null) {
+            Log.w(TAG, "removeAllCookies callback timed out; continuing session switch")
         }
         if (!cookieHeader.isNullOrBlank()) {
             cookieHeader.split(';').forEach { part ->
@@ -254,11 +284,20 @@ class DouyinWebSigner(private val activity: Activity) {
         throw FeedException("获取推荐失败：${last?.message ?: "未知错误"}")
     }
 
-    suspend fun fetchSelf(): AuthorProfile? {
-        val payload = execute { requestId ->
-            buildRawGetScript(requestId, "/aweme/v1/web/user/profile/self/")
+    suspend fun fetchSelf(timeoutMs: Long = SELF_TIMEOUT_MS): AuthorProfile? {
+        val payload = execute(timeoutMs = timeoutMs) { requestId ->
+            buildRawGetScript(requestId, profileSelfPath())
         }
-        return FeedJsonParser.parseProfileResponse(payload)
+        val profile = FeedJsonParser.parseProfileResponse(payload)
+        if (profile == null) {
+            val root = runCatching { JSONObject(payload) }.getOrNull()
+            Log.w(
+                TAG,
+                "fetchSelf returned no profile; status=${root?.optInt("status_code", -1)} " +
+                    "msg=${root?.optString("status_msg").orEmpty()}",
+            )
+        }
+        return profile
     }
 
     suspend fun fetchProfile(secUid: String): AuthorProfile {
@@ -313,7 +352,7 @@ class DouyinWebSigner(private val activity: Activity) {
             try {
                 val path = searchPath(keyword, offset, count, searchId)
                 val payload = execute { requestId ->
-                    buildSearchScript(requestId, path, offset)
+                    buildSearchScript(requestId, path, offset, searchReferrer(keyword))
                 }
                 return FeedJsonParser.parseSearch(payload)
             } catch (e: CancellationException) {
@@ -335,6 +374,8 @@ class DouyinWebSigner(private val activity: Activity) {
                 val path = "/aweme/v1/web/comment/list/" +
                     "?device_platform=webapp&aid=6383&channel=channel_pc_web" +
                     "&aweme_id=$encodedAweme&item_id=$encodedAweme" +
+                    "&item_type=0&whale_cut_token=&cut_version=1&rcFT=" +
+                    "&insert_ids=&pc_img_format=0" +
                     "&cursor=$cursor&count=$count"
                 val payload = execute { requestId ->
                     buildCommentsScript(requestId, path)
@@ -369,7 +410,7 @@ class DouyinWebSigner(private val activity: Activity) {
                     "&item_type=0&whale_cut_token=&cut_version=1" +
                     "&cursor=$cursor&count=$count"
                 val payload = execute { requestId ->
-                    buildCommentsScript(requestId, path)
+                    buildCommentsScript(requestId, path, videoReferrer(awemeId))
                 }
                 return FeedJsonParser.parseComments(payload)
             } catch (e: CancellationException) {
@@ -523,6 +564,11 @@ class DouyinWebSigner(private val activity: Activity) {
         return Uri.parse(first).host == Uri.parse(second).host
     }
 
+    private fun profileSelfPath(): String =
+        "/aweme/v1/web/user/profile/self/?device_platform=webapp&aid=6383" +
+            "&channel=channel_pc_web&publish_video_strategy_type=2" +
+            "&source=channel_pc_web&personal_center_strategy=1"
+
     private fun authorPostsPath(secUid: String, cursor: Long): String {
         val encodedSec = encode(secUid)
         return if (cursor <= 0L) {
@@ -537,6 +583,12 @@ class DouyinWebSigner(private val activity: Activity) {
         }
     }
 
+    private fun videoReferrer(awemeId: String): String =
+        "https://www.douyin.com/video/${encode(awemeId)}"
+
+    private fun searchReferrer(keyword: String): String =
+        "https://www.douyin.com/search/${encode(keyword)}?type=video"
+
     private fun searchPath(
         keyword: String,
         offset: Int,
@@ -546,12 +598,12 @@ class DouyinWebSigner(private val activity: Activity) {
         append("/aweme/v1/web/general/search/single/?")
         append("device_platform=webapp&aid=6383&channel=channel_pc_web")
         append("&search_channel=aweme_video_web")
-        append("&enable_history=enable_history")
+        append("&enable_history=1")
         append("&keyword=").append(encode(keyword))
         append("&query_correct_type=1")
         append("&offset=").append(offset)
         append("&count=").append(count)
-        append("&need_filter_settings=need_filter_settings")
+        append("&need_filter_settings=1")
         append("&list_type=single")
         append("&is_filter_search=0&sort_type=0&publish_time=0")
         if (searchId.isNotBlank()) {
@@ -616,12 +668,17 @@ class DouyinWebSigner(private val activity: Activity) {
         """.trimIndent()
     }
 
-    private fun buildSearchScript(requestId: String, path: String, offset: Int): String {
+    private fun buildSearchScript(
+        requestId: String,
+        path: String,
+        offset: Int,
+        referrer: String,
+    ): String {
         val quotedId = JSONObject.quote(requestId)
         return """
             (async function() {
               try {
-                const res = await fetch(${JSONObject.quote(path)}, {method: 'GET', credentials: 'include', cache: 'no-store'});
+                const res = await fetch(${JSONObject.quote(path)}, {method: 'GET', credentials: 'include', cache: 'no-store', referrer: ${JSONObject.quote(referrer)}});
                 const text = await res.text();
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 if (!text || !text.trim()) throw new Error('接口返回为空，请稍后重试');
@@ -643,9 +700,12 @@ class DouyinWebSigner(private val activity: Activity) {
                 if (!total) total = nv(extra.total);
                 var searchId = nm(data.search_id);
                 if (!searchId) searchId = nm(extra.search_id);
+                var nil = data.search_nil_info || {};
+                var verifyRequired = nm(nil.search_nil_type) === "verify_check";
                 window.DouyinMiuixBridge.onResult($quotedId, JSON.stringify({
                   status: Number(data.status_code) || 0,
                   error: nm(data.status_msg),
+                  verifyRequired: verifyRequired,
                   hasMore: !!data.has_more && raw.length > 0,
                   nextOffset: $offset + raw.length,
                   searchId: searchId,
@@ -659,12 +719,22 @@ class DouyinWebSigner(private val activity: Activity) {
         """.trimIndent()
     }
 
-    private fun buildCommentsScript(requestId: String, path: String): String {
+    private fun buildCommentsScript(
+        requestId: String,
+        path: String,
+        referrer: String? = null,
+    ): String {
         val quotedId = JSONObject.quote(requestId)
+        val options = if (referrer.isNullOrBlank()) {
+            "{method: 'GET', credentials: 'include', cache: 'no-store'}"
+        } else {
+            "{method: 'GET', credentials: 'include', cache: 'no-store', " +
+                "referrer: ${JSONObject.quote(referrer)}}"
+        }
         return """
             (async function() {
               try {
-                const res = await fetch(${JSONObject.quote(path)}, {method: 'GET', credentials: 'include', cache: 'no-store'});
+                const res = await fetch(${JSONObject.quote(path)}, $options);
                 const text = await res.text();
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 if (!text || !text.trim()) throw new Error('接口返回为空，请稍后重试');
@@ -682,8 +752,12 @@ class DouyinWebSigner(private val activity: Activity) {
                 }
                 function nm(v) { return v === null || v === undefined ? '' : String(v); }
                 function nv(v) { var n = Number(v); return isFinite(n) ? n : 0; }
-                const list = Array.isArray(data.comments) ? data.comments.map(function(c) {
+                function mapComment(c, allowPreview) {
                   var u = c.user || {};
+                  var preview = null;
+                  if (allowPreview && c.reply_comment) {
+                    preview = mapComment(c.reply_comment, false);
+                  }
                   return {
                     cid: nm(c.cid),
                     text: nm(c.text),
@@ -694,8 +768,12 @@ class DouyinWebSigner(private val activity: Activity) {
                     author: nm(u.nickname),
                     avatarUrl: firstAvatar(u.avatar_thumb),
                     authorSecUid: nm(u.sec_uid),
-                    authorUid: nm(u.uid)
+                    authorUid: nm(u.uid),
+                    replyPreview: preview
                   };
+                }
+                const list = Array.isArray(data.comments) ? data.comments.map(function(c) {
+                  return mapComment(c, true);
                 }) : [];
                 window.DouyinMiuixBridge.onResult($quotedId, JSON.stringify({
                   status: Number(data.status_code) || 0,
@@ -783,9 +861,11 @@ class DouyinWebSigner(private val activity: Activity) {
         private const val BRIDGE_NAME = "DouyinMiuixBridge"
         private const val COOKIE_URL = "https://www.douyin.com"
         private const val PAGE_LOAD_TIMEOUT_MS = 20_000L
+        private const val COOKIE_CLEAR_TIMEOUT_MS = 3_000L
         private const val RELOAD_INTERVAL_MS = 4_000L
         private const val SIGNATURE_WARMUP_MS = 2_500L
         private const val REQUEST_TIMEOUT_MS = 15_000L
+        private const val SELF_TIMEOUT_MS = 30_000L
         private const val RETRY_DELAY_MS = 1_500L
         private const val MAX_FETCH_ATTEMPTS = 4
         private const val SEARCH_PAGE_SIZE = 20

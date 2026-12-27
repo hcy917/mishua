@@ -75,6 +75,7 @@ data class FeedComment(
     val authorAvatarUrl: String,
     val authorSecUid: String,
     val authorUid: String,
+    val replyPreview: FeedComment? = null,
 )
 
 data class CommentPage(

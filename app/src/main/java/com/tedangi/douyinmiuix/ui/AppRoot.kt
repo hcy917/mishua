@@ -1,5 +1,6 @@
 package com.tedangi.douyinmiuix.ui
 
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -41,13 +42,19 @@ private data class AuthorTarget(
 private suspend fun switchAndFetch(
     signer: DouyinWebSigner,
     cookieHeader: String?,
+    adoptCurrentCookies: Boolean = false,
 ): AuthorProfile? {
     return try {
-        signer.switchSession(cookieHeader)
+        if (adoptCurrentCookies) {
+            signer.adoptCurrentSession()
+        } else {
+            signer.switchSession(cookieHeader)
+        }
         if (cookieHeader.isNullOrBlank()) null else signer.fetchSelf()
     } catch (e: CancellationException) {
         throw e
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        Log.w("AppRoot", "switchAndFetch failed: ${e.message}")
         null
     }
 }
@@ -323,7 +330,11 @@ internal fun AppRoot() {
                         }
                     },
                     onVerify = { cookie ->
-                        switchAndFetch(signer, cookie)
+                        // The visible login WebView and the hidden signer share the
+                        // same cookie jar. Adopt that jar instead of clearing and
+                        // re-injecting cookies while the login page may still be
+                        // finishing its redirects.
+                        switchAndFetch(signer, cookie, adoptCurrentCookies = true)
                     },
                     onSuccess = { cookie, profile ->
                         val account = DouyinAccount.fromProfile(profile, cookie)
@@ -331,14 +342,21 @@ internal fun AppRoot() {
                         accounts = updated
                         activeAccountId = account.id
                         store.save(updated, account.id)
-                        launchSessionSwitch(account) {
-                            route = if (loginReturnRoute == AppRoute.Search ||
-                                loginReturnRoute == AppRoute.SearchVideos
-                            ) {
-                                AppRoute.Search
-                            } else {
-                                AppRoute.Home
-                            }
+
+                        // onVerify already loaded the signer with this login and
+                        // fetched the profile. Do not switch the session a second
+                        // time here: that re-runs the slow page-load/self requests
+                        // and a timeout would silently fall back to anonymous.
+                        loggedIn = true
+                        sessionAccountId = account.id
+                        disposeAuthor()
+                        sessionVersion++
+                        route = if (loginReturnRoute == AppRoute.Search ||
+                            loginReturnRoute == AppRoute.SearchVideos
+                        ) {
+                            AppRoute.Search
+                        } else {
+                            AppRoute.Home
                         }
                     },
                 )

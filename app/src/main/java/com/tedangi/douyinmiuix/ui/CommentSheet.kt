@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,6 +79,76 @@ internal fun CommentSheet(
     var errorMessage by remember(video.id) { mutableStateOf<String?>(null) }
     var text by remember { mutableStateOf(TextFieldValue("")) }
     var isSending by remember { mutableStateOf(false) }
+    val replyStates = remember(video.id) { mutableStateMapOf<String, ReplyThreadState>() }
+
+    fun replyStateOf(commentId: String): ReplyThreadState =
+        replyStates[commentId] ?: ReplyThreadState()
+
+    suspend fun loadReplies(comment: FeedComment, loadMore: Boolean) {
+        val current = replyStateOf(comment.cid)
+        if (loadMore) {
+            if (!current.hasMore || current.isLoadingMore || current.isLoading) return
+        } else if (current.isLoading || current.isLoadingMore) {
+            return
+        }
+        replyStates[comment.cid] = if (loadMore) {
+            current.copy(isLoadingMore = true, errorMessage = null)
+        } else {
+            current.copy(expanded = true, isLoading = true, errorMessage = null)
+        }
+        try {
+            val page = signer.fetchCommentReplies(
+                awemeId = video.id,
+                commentId = comment.cid,
+                cursor = if (loadMore) current.cursor else 0L,
+                count = 20,
+            )
+            val latest = replyStateOf(comment.cid)
+            val merged = if (loadMore) {
+                val existing = latest.replies.mapTo(HashSet()) { it.cid }
+                latest.replies + page.comments.filter { existing.add(it.cid) }
+            } else {
+                page.comments
+            }
+            replyStates[comment.cid] = latest.copy(
+                replies = merged,
+                cursor = page.cursor,
+                hasMore = page.hasMore,
+                loaded = true,
+                isLoading = false,
+                isLoadingMore = false,
+                errorMessage = null,
+            )
+        } catch (e: CancellationException) {
+            replyStates[comment.cid] = replyStateOf(comment.cid).copy(
+                isLoading = false,
+                isLoadingMore = false,
+            )
+            throw e
+        } catch (e: Exception) {
+            replyStates[comment.cid] = replyStateOf(comment.cid).copy(
+                isLoading = false,
+                isLoadingMore = false,
+                errorMessage = e.message?.takeIf { it.isNotBlank() } ?: "回复加载失败，请稍后重试",
+            )
+        }
+    }
+
+    fun toggleReplies(comment: FeedComment) {
+        if (!isLoggedIn) {
+            onLoginRequired()
+            return
+        }
+        val current = replyStateOf(comment.cid)
+        if (current.expanded) {
+            replyStates[comment.cid] = current.copy(expanded = false)
+            return
+        }
+        replyStates[comment.cid] = current.copy(expanded = true)
+        if (!current.loaded && !current.isLoading) {
+            scope.launch { loadReplies(comment, loadMore = false) }
+        }
+    }
 
     suspend fun loadInitial() {
         errorMessage = null
@@ -220,7 +291,25 @@ internal fun CommentSheet(
                             contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp),
                         ) {
                             items(comments) { comment ->
-                                CommentRow(comment)
+                                val replyState = replyStates[comment.cid] ?: ReplyThreadState()
+                                CommentThread(
+                                    comment = comment,
+                                    replyState = replyState,
+                                    isLoggedIn = isLoggedIn,
+                                    onLoginRequired = onLoginRequired,
+                                    onToggleReplies = { toggleReplies(comment) },
+                                    onLoadMoreReplies = {
+                                        scope.launch { loadReplies(comment, loadMore = true) }
+                                    },
+                                    onRetryReplies = {
+                                        scope.launch {
+                                            loadReplies(
+                                                comment = comment,
+                                                loadMore = replyState.replies.isNotEmpty(),
+                                            )
+                                        }
+                                    },
+                                )
                             }
                             item {
                                 Box(
@@ -345,18 +434,186 @@ internal fun CommentSheet(
     }
 }
 
+private data class ReplyThreadState(
+    val expanded: Boolean = false,
+    val replies: List<FeedComment> = emptyList(),
+    val cursor: Long = 0L,
+    val hasMore: Boolean = false,
+    val loaded: Boolean = false,
+    val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val errorMessage: String? = null,
+)
+
 @Composable
-private fun CommentRow(comment: FeedComment) {
+private fun CommentThread(
+    comment: FeedComment,
+    replyState: ReplyThreadState,
+    isLoggedIn: Boolean,
+    onLoginRequired: () -> Unit,
+    onToggleReplies: () -> Unit,
+    onLoadMoreReplies: () -> Unit,
+    onRetryReplies: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        CommentRow(comment = comment)
+        if (comment.replyCount > 0) {
+            Text(
+                text = when {
+                    !isLoggedIn -> "登录后查看 ${formatCount(comment.replyCount)} 条回复"
+                    replyState.expanded -> "收起回复"
+                    else -> "展开 ${formatCount(comment.replyCount)} 条回复"
+                },
+                color = Color(0xFF9EC5FF),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        if (isLoggedIn) onToggleReplies() else onLoginRequired()
+                    }
+                    .padding(start = 62.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+            )
+        }
+        if (isLoggedIn && replyState.expanded) {
+            when {
+                replyState.isLoading && replyState.replies.isEmpty() -> {
+                    Row(
+                        modifier = Modifier.padding(start = 62.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            progress = null,
+                            size = 16.dp,
+                            strokeWidth = 2.dp,
+                            colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                                foregroundColor = Color.White,
+                                backgroundColor = Color.White.copy(alpha = 0.16f),
+                            ),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在加载回复…", color = AppMuted, fontSize = 12.sp)
+                    }
+                }
+
+                replyState.errorMessage != null && replyState.replies.isEmpty() -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 62.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = replyState.errorMessage,
+                            color = Color(0xFFFF9B9B),
+                            fontSize = 12.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "重试",
+                            color = Color(0xFF9EC5FF),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clickable(onClick = onRetryReplies)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+
+                else -> {
+                    replyState.replies.forEach { reply ->
+                        CommentRow(comment = reply, isReply = true)
+                    }
+                    if (replyState.errorMessage != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 62.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = replyState.errorMessage,
+                                color = Color(0xFFFF9B9B),
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "重试",
+                                color = Color(0xFF9EC5FF),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clickable(onClick = onRetryReplies)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    } else if (replyState.isLoadingMore) {
+                        Row(
+                            modifier = Modifier.padding(start = 62.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                progress = null,
+                                size = 16.dp,
+                                strokeWidth = 2.dp,
+                                colors = ProgressIndicatorDefaults.progressIndicatorColors(
+                                    foregroundColor = Color.White,
+                                    backgroundColor = Color.White.copy(alpha = 0.16f),
+                                ),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("加载更多回复中…", color = AppMuted, fontSize = 12.sp)
+                        }
+                    } else if (replyState.hasMore) {
+                        Text(
+                            text = if (replyState.replies.isEmpty()) "加载回复" else "加载更多回复",
+                            color = Color(0xFF9EC5FF),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onLoadMoreReplies)
+                                .padding(start = 62.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                        )
+                    } else if (replyState.replies.isEmpty()) {
+                        Text(
+                            text = "暂无回复",
+                            color = AppMuted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(start = 62.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                        )
+                    } else {
+                        Text(
+                            text = "已显示全部回复",
+                            color = AppMuted,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(start = 62.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommentRow(comment: FeedComment, isReply: Boolean = false) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 9.dp),
+            .padding(
+                start = if (isReply) 62.dp else 16.dp,
+                end = 16.dp,
+                top = if (isReply) 6.dp else 9.dp,
+                bottom = if (isReply) 3.dp else 9.dp,
+            ),
         verticalAlignment = Alignment.Top,
     ) {
         UserAvatar(
             url = comment.authorAvatarUrl,
             name = comment.authorNickname,
-            size = 36.dp,
+            size = if (isReply) 28.dp else 36.dp,
         )
         Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -390,14 +647,6 @@ private fun CommentRow(comment: FeedComment) {
                     color = AppMuted,
                     fontSize = 11.sp,
                 )
-                if (comment.replyCount > 0) {
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = "回复 ${formatCount(comment.replyCount)}",
-                        color = AppMuted,
-                        fontSize = 11.sp,
-                    )
-                }
             }
         }
     }

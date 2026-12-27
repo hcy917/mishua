@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.tedangi.douyinmiuix.data.AuthorProfile
+import com.tedangi.douyinmiuix.data.DOUYIN_DESKTOP_USER_AGENT
 import com.tedangi.douyinmiuix.data.hasDouyinLoginCookie
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -51,8 +52,6 @@ import kotlin.coroutines.resume
 
 private const val LOGIN_TAG = "LoginScreen"
 private const val LOGIN_URL = "https://www.douyin.com/"
-private const val LOGIN_USER_AGENT =
-    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -165,7 +164,7 @@ internal fun LoginScreen(
                                 settings.databaseEnabled = true
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                 settings.mediaPlaybackRequiresUserGesture = false
-                                settings.userAgentString = LOGIN_USER_AGENT
+                                settings.userAgentString = DOUYIN_DESKTOP_USER_AGENT
                                 cookieManager.setAcceptCookie(true)
                                 cookieManager.setAcceptThirdPartyCookies(this, true)
                                 webViewClient = object : WebViewClient() {

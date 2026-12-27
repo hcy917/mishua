@@ -324,6 +324,38 @@ class DouyinWebSigner(private val activity: Activity) {
         throw FeedException("评论加载失败：${last?.message ?: "未知错误"}")
     }
 
+    suspend fun fetchCommentReplies(
+        awemeId: String,
+        commentId: String,
+        cursor: Long,
+        count: Int = 20,
+    ): CommentPage {
+        require(awemeId.isNotBlank()) { "awemeId 不能为空" }
+        require(commentId.isNotBlank()) { "commentId 不能为空" }
+        var last: Exception? = null
+        repeat(2) { attempt ->
+            try {
+                val encodedAweme = encode(awemeId)
+                val encodedComment = encode(commentId)
+                val path = "/aweme/v1/web/comment/list/reply/" +
+                    "?device_platform=webapp&aid=6383&channel=channel_pc_web" +
+                    "&item_id=$encodedAweme&comment_id=$encodedComment" +
+                    "&item_type=0&whale_cut_token=&cut_version=1" +
+                    "&cursor=$cursor&count=$count"
+                val payload = execute { requestId ->
+                    buildCommentsScript(requestId, path)
+                }
+                return FeedJsonParser.parseComments(payload)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                last = e
+                if (attempt == 0) delay(RETRY_DELAY_MS)
+            }
+        }
+        throw FeedException("回复加载失败：${last?.message ?: "未知错误"}")
+    }
+
     /** type: 1 like, 0 unlike. itemType: 1 for awemeType 107, otherwise 0. */
     suspend fun likeAweme(awemeId: String, type: Int, itemType: Int): LikeResult {
         val form = "aweme_id=${encode(awemeId)}&type=$type&item_type=$itemType"

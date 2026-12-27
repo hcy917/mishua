@@ -40,6 +40,7 @@ import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.AppSettings
 import top.yukonga.miuix.kmp.icon.symbol.MoreCircle
 import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import kotlinx.coroutines.CoroutineScope
 
@@ -49,6 +50,7 @@ internal fun HomeScreen(
     sessionVersion: Int,
     isLoggedIn: Boolean,
     onOpenSettings: () -> Unit,
+    onOpenSearch: () -> Unit,
     onOpenAuthor: (FeedVideo) -> Unit,
     onLoginRequired: () -> Unit,
 ) {
@@ -70,6 +72,7 @@ internal fun HomeScreen(
             onRefresh = state::refresh,
             onRetry = state::retry,
             onOpenSettings = onOpenSettings,
+            onOpenSearch = onOpenSearch,
         )
     } else {
         VideoPager(
@@ -92,6 +95,7 @@ internal fun HomeScreen(
                     busy = state.isRefreshing,
                     onRefresh = state::refresh,
                     onOpenSettings = onOpenSettings,
+                    onOpenSearch = onOpenSearch,
                 )
             },
         )
@@ -106,6 +110,7 @@ private fun HomeEmptyState(
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSearch: () -> Unit,
 ) {
     Box(
         modifier = Modifier
@@ -154,6 +159,7 @@ private fun HomeEmptyState(
             busy = isLoading || state.isRefreshing,
             onRefresh = onRefresh,
             onOpenSettings = onOpenSettings,
+            onOpenSearch = onOpenSearch,
         )
     }
 }
@@ -164,6 +170,7 @@ private fun HomeTopBar(
     busy: Boolean,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSearch: () -> Unit,
 ) {
     val context = LocalContext.current
     val tabs = listOf("推荐", "关注", "朋友")
@@ -214,6 +221,14 @@ private fun HomeTopBar(
             )
         }
         Spacer(Modifier.weight(1f))
+        IconButton(onClick = onOpenSearch) {
+            Icon(
+                imageVector = MiuixIcons.Symbol.Search.toImageVector(),
+                contentDescription = "搜索",
+                tint = Color.White,
+                modifier = Modifier.size(24.dp),
+            )
+        }
         IconButton(onClick = onOpenSettings) {
             Icon(
                 imageVector = MiuixIcons.Symbol.AppSettings.toImageVector(),

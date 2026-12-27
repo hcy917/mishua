@@ -24,6 +24,8 @@ import kotlinx.coroutines.launch
 
 private enum class AppRoute {
     Home,
+    Search,
+    SearchVideos,
     Settings,
     Login,
     Author,
@@ -69,6 +71,8 @@ internal fun AppRoot() {
     var authorTarget by remember { mutableStateOf<AuthorTarget?>(null) }
     var authorInitialPage by remember { mutableIntStateOf(0) }
     var authorOpenPending by remember { mutableStateOf(false) }
+    var authorReturnRoute by remember { mutableStateOf(AppRoute.Home) }
+    var searchInitialPage by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(true) }
     var switching by remember { mutableStateOf(false) }
 
@@ -98,6 +102,15 @@ internal fun AppRoot() {
     DisposableEffect(authorState) {
         onDispose {
             authorState?.dispose()
+        }
+    }
+
+    val searchState = remember(signer, scope, sessionAccountId, loggedIn) {
+        SearchState(signer, scope)
+    }
+    DisposableEffect(searchState) {
+        onDispose {
+            searchState.dispose()
         }
     }
 
@@ -198,6 +211,10 @@ internal fun AppRoot() {
                         disposeAuthor()
                         route = AppRoute.Settings
                     },
+                    onOpenSearch = {
+                        disposeAuthor()
+                        route = AppRoute.Search
+                    },
                     onOpenAuthor = { video ->
                         authorTarget = AuthorTarget(
                             secUid = video.authorSecUid,
@@ -206,6 +223,7 @@ internal fun AppRoot() {
                         )
                         authorInitialPage = 0
                         authorOpenPending = true
+                        authorReturnRoute = AppRoute.Home
                     },
                     onLoginRequired = {
                         authorOpenPending = false
@@ -214,6 +232,58 @@ internal fun AppRoot() {
                         route = AppRoute.Login
                     },
                 )
+
+                AppRoute.Search -> SearchScreen(
+                    state = searchState,
+                    isLoggedIn = loggedIn,
+                    onBack = {
+                        disposeAuthor()
+                        route = AppRoute.Home
+                    },
+                    onOpenVideo = { index ->
+                        searchInitialPage = index
+                        route = AppRoute.SearchVideos
+                    },
+                    onLoginRequired = {
+                        disposeAuthor()
+                        loginReturnRoute = AppRoute.Search
+                        route = AppRoute.Login
+                    },
+                )
+
+                AppRoute.SearchVideos -> {
+                    if (searchState.videos.isEmpty()) {
+                        LaunchedEffect(Unit) { route = AppRoute.Search }
+                        AppLoadingScreen("正在返回")
+                    } else {
+                        SearchVideosScreen(
+                            signer = signer,
+                            state = searchState,
+                            initialPage = searchInitialPage,
+                            isLoggedIn = loggedIn,
+                            onBack = {
+                                disposeAuthor()
+                                route = AppRoute.Search
+                            },
+                            onOpenAuthor = { video ->
+                                authorTarget = AuthorTarget(
+                                    secUid = video.authorSecUid,
+                                    nickname = video.author,
+                                    avatarUrl = video.avatarUrl,
+                                )
+                                authorInitialPage = 0
+                                authorOpenPending = true
+                                authorReturnRoute = AppRoute.SearchVideos
+                            },
+                            onLoginRequired = {
+                                disposeAuthor()
+                                loginReturnRoute = AppRoute.SearchVideos
+                                route = AppRoute.Login
+                            },
+                            onPageChanged = { searchInitialPage = it },
+                        )
+                    }
+                }
 
                 AppRoute.Settings -> SettingsScreen(
                     accounts = accounts,
@@ -262,7 +332,13 @@ internal fun AppRoot() {
                         activeAccountId = account.id
                         store.save(updated, account.id)
                         launchSessionSwitch(account) {
-                            route = AppRoute.Home
+                            route = if (loginReturnRoute == AppRoute.Search ||
+                                loginReturnRoute == AppRoute.SearchVideos
+                            ) {
+                                AppRoute.Search
+                            } else {
+                                AppRoute.Home
+                            }
                         }
                     },
                 )
@@ -276,7 +352,7 @@ internal fun AppRoot() {
                         AuthorScreen(
                             state = state,
                             onBack = {
-                                route = AppRoute.Home
+                                route = authorReturnRoute
                                 disposeAuthor()
                             },
                             onOpenVideo = { index ->

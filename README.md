@@ -19,15 +19,16 @@
 - 评论区：分页加载、关闭、发表顶级评论；展示评论作者、内容、时间、点赞数和回复数；回复线程默认折叠，登录后可展开、加载更多和收起。
 - 作者页：展示头像、昵称、抖音号、简介、关注/粉丝/获赞/作品数，以及投稿视频网格。点击网格中的视频进入该作者的视频流，可继续上下滑；底部音乐行替换为「当前视频序号/作品总数」。
 - 顶部“关注/朋友”仍为占位标签；加载中、加载失败、播放失败有独立提示和重试入口。
+- 搜索：顶部搜索图标进入视频搜索（需登录）；结果以两列网格展示标题、作者、点赞数和时长，点击进入搜索结果视频流，继续上下滑，底部显示当前视频序号/总数。
 - 暗色主题和主要控件使用 Miuix，播放使用 Media3/ExoPlayer，图片加载使用 Coil。
 
 | 作者页 | 作者视频流 |
 | --- | --- |
 | ![作者页](docs/author.png) | ![作者视频流](docs/author-videos.png) |
 
-| 设置 | 评论区 |
-| --- | --- |
-| ![设置](docs/settings.png) | ![评论区](docs/comments.png) |
+| 设置 | 评论区 | 搜索（需登录） |
+| --- | --- | --- |
+| ![设置](docs/settings.png) | ![评论区](docs/comments.png) | ![搜索](docs/search.png) |
 
 ## 工作方式
 
@@ -51,6 +52,7 @@ App 不移植这套签名算法，而是：
 - 作者作品：`GET /aweme/v1/web/aweme/post/`
 - 评论列表：`GET /aweme/v1/web/comment/list/`
 - 评论回复：`GET /aweme/v1/web/comment/list/reply/`（当前需登录后使用；匿名请求实测返回空响应）
+- 视频搜索：`GET /aweme/v1/web/general/search/single/`（当前需登录后使用；匿名请求返回 `status_code=2483`）
 - 点赞/取消点赞：`POST /aweme/v1/web/commit/item/digg/`
 - 发表评论：`POST /aweme/v1/web/comment/publish`
 
@@ -64,23 +66,24 @@ App 不移植这套签名算法，而是：
 
 - `AccountStore` 用 `douyin_accounts` SharedPreferences 保存账号列表和当前账号 id；每个账号包含 uid、sec_uid、昵称、头像和 Cookie。
 - `LoginScreen` 创建一个可见的 WebView，使用桌面 Chrome UA 打开抖音电脑版登录页，等待用户完成网页登录/验证；检测到登录 Cookie 后用 `profile/self` 验证，并保存账号。
-- `AppRoot` 负责在 Home / Settings / Login / Author / AuthorVideos 之间导航，以及切换账号时的清理、Cookie 注入、会话重建和匿名回退。
+- `AppRoot` 负责在 Home / Search / SearchVideos / Settings / Login / Author / AuthorVideos 之间导航，以及切换账号时的清理、Cookie 注入、会话重建和匿名回退。
 - 关键登录 Cookie：`sessionid`、`sessionid_ss`、`sid_tt`。
 
 ### 关键实现
 
 | 文件 | 作用 |
 | --- | --- |
-| [AppRoot.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/AppRoot.kt) | 应用级会话、账号、导航，管理作者预加载路由 |
+| [AppRoot.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/AppRoot.kt) | 应用级会话、账号、导航，管理作者预加载与搜索路由 |
 | [DouyinWebSigner.kt](app/src/main/java/com/tedangi/douyinmiuix/data/DouyinWebSigner.kt) | 隐藏 WebView、JS bridge、通用 GET/POST、Cookie 切换、超时重试 |
 | [AccountStore.kt](app/src/main/java/com/tedangi/douyinmiuix/data/AccountStore.kt) | 多账号与 Cookie 本地持久化 |
-| [FeedJsonParser.kt](app/src/main/java/com/tedangi/douyinmiuix/data/FeedJsonParser.kt) | 解析推荐流、作者资料/作品、评论、点赞和评论发布响应 |
-| [FeedModels.kt](app/src/main/java/com/tedangi/douyinmiuix/data/FeedModels.kt) | `FeedVideo`、`FeedPage`、作者/评论模型、数量/时长格式化 |
+| [FeedJsonParser.kt](app/src/main/java/com/tedangi/douyinmiuix/data/FeedJsonParser.kt) | 解析推荐流、搜索、作者资料/作品、评论、点赞和评论发布响应 |
+| [FeedModels.kt](app/src/main/java/com/tedangi/douyinmiuix/data/FeedModels.kt) | `FeedVideo`、`FeedPage`、`SearchPage`、作者/评论模型、数量/时长格式化 |
 | [FeedUiState.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/FeedUiState.kt) | 推荐流首次加载、刷新、分页、错误重试和过期结果保护 |
 | [FeedContent.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/FeedContent.kt) | `VideoPager`/`VideoPage`、每页播放器、Miuix 顶部栏/右侧栏/底部信息、评论弹层入口 |
 | [CommentSheet.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/CommentSheet.kt) | 评论分页、登录门槛、评论输入/发送、默认折叠的回复线程 |
 | [AuthorFeedState.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/AuthorFeedState.kt) | 作者作品分页与过滤、资料加载、预加载完成状态 |
 | [AuthorScreen.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/AuthorScreen.kt)、[AuthorVideosScreen.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/AuthorVideosScreen.kt) | 作者资料/作品网格与作者视频流 |
+| [SearchScreen.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/SearchScreen.kt)、[SearchVideosScreen.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/SearchVideosScreen.kt)、[SearchState.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/SearchState.kt) | 视频搜索输入/结果网格、搜索视频流与登录门槛 |
 | [SettingsScreen.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/SettingsScreen.kt)、[LoginScreen.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/LoginScreen.kt) | 账号管理与内嵌登录/验证网页 |
 | [HomeScreen.kt](app/src/main/java/com/tedangi/douyinmiuix/ui/HomeScreen.kt) | 推荐流与顶部栏 |
 
@@ -141,7 +144,8 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 3. 右上角齿轮进入设置：可选择匿名游客、登录新账号、切换/删除账号。登录页内嵌抖音网页，验证码/人机验证会在网页中显示；出现错误时可在网页中重试。
 4. 未登录时点赞、发表评论或展开评论回复会触发登录流程；顶级评论可以直接浏览，点“去登录”也能进入登录。评论回复默认折叠，登录后可展开并加载更多。
 5. 点击视频右侧头像或作者名进入作者页，再点击“投稿视频”网格中的任意视频进入该作者视频流；底部显示“序号/作品总数”。
-6. 顶部“关注/朋友”目前仍是占位标签。
+6. 顶部放大镜进入搜索（需登录）；输入关键词查看视频结果，点击结果进入搜索视频流，底部显示“序号/总数”。
+7. 顶部“关注/朋友”目前仍是占位标签。
 
 ## 已做过的验证
 
@@ -153,10 +157,12 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 - 作者作品第二页在匿名页面上下文中多次返回 `200 + {"status_code":0}`（无 `aweme_list`），未验证登录后是否可分页。
 - 测试设备为 Droidloom 桌面式窗口，App 默认以 freeform 打开，截图/部分帧偶尔延迟呈现；测试时通过 `am task resize` 扩到 768×1000 并 `input keyevent 224` 唤醒。不能把这种平台帧延迟当成 App 布局问题。
 - 未做长时间稳定性、弱网/断网验证；录屏未能抓到上下滑中间帧，动画结论主要来自代码结构（页内播放器）和实际切页结果。
+- 搜索：已实现顶部搜索入口、登录门槛、去登录导航与返回，debug/release 构建成功并安装（v0.1.2）；测试设备没有已登录账号，匿名搜索接口返回 `status_code=2483`，因此真实搜索输入、结果网格、搜索结果视频流及底部序号/总数尚未验证。
 
 ## 已知限制
 
-- 只实现推荐流、设置/账号、评论、点赞和作者视频流；搜索、关注流、朋友流等尚未实现。
+- 只实现推荐流、设置/账号、评论、点赞、作者视频流和登录态视频搜索；关注流、朋友流等尚未实现。
+- 视频搜索需要登录；测试设备没有已登录账号，匿名搜索请求返回 `status_code=2483`。真实登录后的搜索响应、结果总数/分页字段尚未验证；接口若没有 `total` 字段，搜索视频流的总数使用已加载视频数兜底。
 - 匿名访问作者作品时第二页经常为空，且 `aweme_count` 包含图文作品；作者页会过滤图文（`media_type==4`），作者视频流的“总数”目前使用作品数，可能出现序号/总数与纯视频数量不一致，且看不到第一页之后的作品。
 - 评论区支持读取顶级评论、发表顶级评论和默认折叠的回复线程展示；暂未实现发布回复和评论点赞 UI。匿名请求回复接口在测试环境中返回空响应，因此当前匿名状态只显示登录入口，登录后真正加载回复尚待验证。
 - 依赖抖音网页版匿名/登录接口与 WebView 运行时签名；网页改版、风控变化或额度用尽可能导致空响应或验证失败。

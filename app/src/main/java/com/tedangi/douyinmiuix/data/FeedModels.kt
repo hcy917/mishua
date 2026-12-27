@@ -44,6 +44,14 @@ data class FeedPage(
     val nextCursor: Long = 0L,
 )
 
+data class SearchPage(
+    val videos: List<FeedVideo>,
+    val hasMore: Boolean,
+    val nextOffset: Int = 0,
+    val searchId: String = "",
+    val total: Long = 0L,
+)
+
 data class AuthorProfile(
     val uid: String,
     val secUid: String,

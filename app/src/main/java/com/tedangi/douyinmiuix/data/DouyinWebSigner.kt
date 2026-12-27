@@ -300,6 +300,32 @@ class DouyinWebSigner(private val activity: Activity) {
         throw FeedException("获取作者作品失败：${last?.message ?: "未知错误"}")
     }
 
+    suspend fun fetchSearchVideos(
+        keyword: String,
+        offset: Int,
+        count: Int = SEARCH_PAGE_SIZE,
+        searchId: String = "",
+    ): SearchPage {
+        require(keyword.isNotBlank()) { "搜索关键词不能为空" }
+        require(offset >= 0) { "搜索偏移量不能为负数" }
+        var last: Exception? = null
+        repeat(2) { attempt ->
+            try {
+                val path = searchPath(keyword, offset, count, searchId)
+                val payload = execute { requestId ->
+                    buildSearchScript(requestId, path, offset)
+                }
+                return FeedJsonParser.parseSearch(payload)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                last = e
+                if (attempt == 0) delay(RETRY_DELAY_MS)
+            }
+        }
+        throw FeedException("搜索视频失败：${last?.message ?: "未知错误"}")
+    }
+
     suspend fun fetchComments(awemeId: String, cursor: Long, count: Int = 20): CommentPage {
         require(awemeId.isNotBlank()) { "awemeId 不能为空" }
         var last: Exception? = null
@@ -511,6 +537,28 @@ class DouyinWebSigner(private val activity: Activity) {
         }
     }
 
+    private fun searchPath(
+        keyword: String,
+        offset: Int,
+        count: Int,
+        searchId: String,
+    ): String = buildString {
+        append("/aweme/v1/web/general/search/single/?")
+        append("device_platform=webapp&aid=6383&channel=channel_pc_web")
+        append("&search_channel=aweme_video_web")
+        append("&enable_history=enable_history")
+        append("&keyword=").append(encode(keyword))
+        append("&query_correct_type=1")
+        append("&offset=").append(offset)
+        append("&count=").append(count)
+        append("&need_filter_settings=need_filter_settings")
+        append("&list_type=single")
+        append("&is_filter_search=0&sort_type=0&publish_time=0")
+        if (searchId.isNotBlank()) {
+            append("&search_id=").append(encode(searchId))
+        }
+    }
+
     private fun buildFeedScript(requestId: String, refreshIndex: Int): String {
         val quotedId = JSONObject.quote(requestId)
         val path = "/aweme/v1/web/tab/feed/" +
@@ -559,6 +607,49 @@ class DouyinWebSigner(private val activity: Activity) {
                   status: Number(data.status_code) || 0,
                   hasMore: !!data.has_more,
                   nextCursor: Number(data.max_cursor) || 0,
+                  videos: list
+                }));
+              } catch (e) {
+                window.DouyinMiuixBridge.onError($quotedId, String(e && e.message ? e.message : e));
+              }
+            })();
+        """.trimIndent()
+    }
+
+    private fun buildSearchScript(requestId: String, path: String, offset: Int): String {
+        val quotedId = JSONObject.quote(requestId)
+        return """
+            (async function() {
+              try {
+                const res = await fetch(${JSONObject.quote(path)}, {method: 'GET', credentials: 'include', cache: 'no-store'});
+                const text = await res.text();
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                if (!text || !text.trim()) throw new Error('接口返回为空，请稍后重试');
+                const data = JSON.parse(text);
+                $JS_VIDEO_HELPERS
+                const raw = Array.isArray(data.data)
+                  ? data.data
+                  : (data.data && Array.isArray(data.data.data) ? data.data.data : []);
+                const list = [];
+                for (var i = 0; i < raw.length; i++) {
+                  var item = raw[i] || {};
+                  var x = item.aweme_info || item.awemeInfo || null;
+                  if (x && x.media_type === 4 && x.video) {
+                    list.push(compactVideo(x));
+                  }
+                }
+                var extra = data.extra || {};
+                var total = nv(data.total);
+                if (!total) total = nv(extra.total);
+                var searchId = nm(data.search_id);
+                if (!searchId) searchId = nm(extra.search_id);
+                window.DouyinMiuixBridge.onResult($quotedId, JSON.stringify({
+                  status: Number(data.status_code) || 0,
+                  error: nm(data.status_msg),
+                  hasMore: !!data.has_more && raw.length > 0,
+                  nextOffset: $offset + raw.length,
+                  searchId: searchId,
+                  total: total,
                   videos: list
                 }));
               } catch (e) {
@@ -697,6 +788,7 @@ class DouyinWebSigner(private val activity: Activity) {
         private const val REQUEST_TIMEOUT_MS = 15_000L
         private const val RETRY_DELAY_MS = 1_500L
         private const val MAX_FETCH_ATTEMPTS = 4
+        private const val SEARCH_PAGE_SIZE = 20
 
         private const val JS_VIDEO_HELPERS = """
             function nm(v) { return v === null || v === undefined ? '' : String(v); }

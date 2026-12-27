@@ -1,5 +1,6 @@
 package com.tedangi.douyinmiuix.data
 
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -27,35 +28,72 @@ object FeedJsonParser {
         val videos = ArrayList<FeedVideo>(array.length())
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
-            val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
-            val videoUrl = item.optString("videoUrl").takeIf { it.startsWith("https://") } ?: continue
-            val coverUrl = item.optString("coverUrl").takeIf { it.startsWith("https://") }.orEmpty()
-            val avatarUrl = item.optString("avatarUrl").takeIf { it.startsWith("https://") }.orEmpty()
-
-            videos += FeedVideo(
-                id = id,
-                description = item.optString("desc"),
-                author = item.optString("author"),
-                avatarUrl = avatarUrl,
-                videoUrl = videoUrl,
-                coverUrl = coverUrl,
-                durationMs = item.optLong("durationMs", 0L),
-                width = item.optInt("width", 0),
-                height = item.optInt("height", 0),
-                diggCount = item.optLong("digg", 0L),
-                commentCount = item.optLong("comment", 0L),
-                shareCount = item.optLong("share", 0L),
-                musicTitle = item.optString("music"),
-                authorSecUid = item.optString("authorSecUid"),
-                authorUid = item.optString("authorUid"),
-                awemeType = item.optInt("awemeType", 0),
-                isLiked = item.optBoolean("isLiked", false),
-            )
+            parseVideo(item)?.let { videos += it }
         }
 
         val hasMore = root.optBoolean("hasMore", false)
         val nextCursor = root.optLong("nextCursor", 0L)
         return FeedPage(videos = videos, hasMore = hasMore, nextCursor = nextCursor)
+    }
+
+    /**
+     * Parses the compact payload built by DouyinWebSigner's video search script.
+     * Search itself requires a logged-in Douyin web session.
+     */
+    fun parseSearch(payload: String): SearchPage {
+        val root = try {
+            JSONObject(payload)
+        } catch (e: JSONException) {
+            throw FeedException("搜索数据格式异常")
+        }
+
+        root.optString("error").takeIf { it.isNotBlank() }?.let { throw FeedException(it) }
+
+        val status = root.optInt("status", 0)
+        if (status != 0) {
+            throw FeedException("抖音搜索失败（状态码 $status）")
+        }
+
+        val array = root.optJSONArray("videos") ?: JSONArray()
+        val videos = ArrayList<FeedVideo>(array.length())
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            parseVideo(item)?.let { videos += it }
+        }
+
+        return SearchPage(
+            videos = videos,
+            hasMore = root.optBoolean("hasMore", false),
+            nextOffset = root.optInt("nextOffset", 0),
+            searchId = root.optString("searchId"),
+            total = root.optLong("total", 0L),
+        )
+    }
+
+    private fun parseVideo(item: JSONObject): FeedVideo? {
+        val id = item.optString("id").takeIf { it.isNotBlank() } ?: return null
+        val videoUrl = item.optString("videoUrl").takeIf { it.startsWith("https://") } ?: return null
+        val coverUrl = item.optString("coverUrl").takeIf { it.startsWith("https://") }.orEmpty()
+        val avatarUrl = item.optString("avatarUrl").takeIf { it.startsWith("https://") }.orEmpty()
+        return FeedVideo(
+            id = id,
+            description = item.optString("desc"),
+            author = item.optString("author"),
+            avatarUrl = avatarUrl,
+            videoUrl = videoUrl,
+            coverUrl = coverUrl,
+            durationMs = item.optLong("durationMs", 0L),
+            width = item.optInt("width", 0),
+            height = item.optInt("height", 0),
+            diggCount = item.optLong("digg", 0L),
+            commentCount = item.optLong("comment", 0L),
+            shareCount = item.optLong("share", 0L),
+            musicTitle = item.optString("music"),
+            authorSecUid = item.optString("authorSecUid"),
+            authorUid = item.optString("authorUid"),
+            awemeType = item.optInt("awemeType", 0),
+            isLiked = item.optBoolean("isLiked", false),
+        )
     }
 
     /**

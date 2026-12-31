@@ -7,3 +7,12 @@ local.properties
 **/build/
 *.iml
 captures/
+.dart_tool/
+.flutter-plugins*
+.packages
+*.apk
+android/.cxx/
+android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+*.jks
+*.keystore
+*.log

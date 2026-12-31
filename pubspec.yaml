@@ -1,0 +1,29 @@
+name: miushua
+
+description: A Flutter short-video client with a PiliPlus-inspired browsing layout.
+publish_to: none
+version: 0.2.0+5
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+  flutter: '>=3.24.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cached_network_image: ^3.4.1
+  flutter_secure_storage: ^9.2.4
+  http: ^1.2.2
+  shared_preferences: ^2.3.2
+  video_player: ^2.10.0
+  webview_flutter: ^4.13.0
+  flutter_localizations:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
